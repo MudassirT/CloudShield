@@ -25,6 +25,12 @@ try:
 except Exception:
     HAS_TORCH = False
 
+try:
+    import shap
+    HAS_SHAP = True
+except Exception:
+    HAS_SHAP = False
+
 from ml.scalers import ClippedLogScaler  # noqa: F401 (needed for joblib unpickling)
 from ml.train_evaluate import format_plain_explanation
 
@@ -44,6 +50,7 @@ class CloudShieldDetector:
         self.mitre_map: Dict[str, Any] = {}
         self.bundle: Optional[Dict[str, Any]] = None
         self.ae_model = None
+        self._shap_explainer = None
         self.load()
 
     def load(self) -> None:
@@ -115,20 +122,42 @@ class CloudShieldDetector:
                 if ae_flag and pred_family == "Normal":
                     pred_family = "UnknownAnomaly"
 
+            # Real SHAP TreeExplainer on Tier 1 RF (lazy-init once); fallback to scaled deviation
+            explanation_method = "scaled_deviation_fallback"
+            if HAS_SHAP:
+                try:
+                    if self._shap_explainer is None:
+                        self._shap_explainer = shap.TreeExplainer(t1)
+                    sv = self._shap_explainer.shap_values(vec_scaled)
+                    # Handle both list-of-arrays (class 0/1) and 3D ndarray (n, feat, classes)
+                    if isinstance(sv, list):
+                        contrib = np.asarray(sv[1])[0]
+                    elif getattr(sv, "ndim", 0) == 3:
+                        contrib = sv[0, :, 1]
+                    else:
+                        contrib = np.asarray(sv)[0]
+                    top_idx = np.argsort(-np.abs(contrib))[:3]
+                    for idx in top_idx:
+                        name = cols[int(idx)]
+                        top_features.append((name, float(raw_features.get(name, 0.0)), float(contrib[int(idx)])))
+                    explanation_method = "shap_tree_explainer"
+                except Exception:
+                    top_features = []
+            if not top_features:
+                abs_vals = np.abs(vec_scaled[0])
+                top_idx = np.argsort(-abs_vals)[:3]
+                for idx in top_idx:
+                    name = cols[int(idx)]
+                    top_features.append((name, float(raw_features.get(name, 0.0)), float(vec_scaled[0, idx])))
+
             t2_thresh = float(self.bundle.get("tier2_threshold", 0.5))
             is_alert = (t2_score >= t2_thresh) or ae_flag or (pred_family != "Normal")
-
-            # Simple feature-deviation clues (fast fallback when TreeSHAP isn't installed)
-            abs_vals = np.abs(vec_scaled[0])
-            top_idx = np.argsort(-abs_vals)[:3]
-            for idx in top_idx:
-                name = cols[int(idx)]
-                top_features.append((name, float(raw_features.get(name, 0.0)), float(vec_scaled[0, idx])))
 
         mitre = self.mitre_map.get(pred_family, {})
         explanation = format_plain_explanation(top_features, pred_family)
         if not escalated:
             is_alert = False
+            explanation_method = "tier1_screen_pass"
 
         return {
             "is_alert": bool(is_alert),
@@ -142,6 +171,7 @@ class CloudShieldDetector:
             "mitre_name": mitre.get("technique_name"),
             "mitre_url": mitre.get("url"),
             "explanation": explanation,
+            "explanation_method": explanation_method,
             "top_features": [
                 {"name": n, "value": v, "contribution": c} for n, v, c in top_features
             ],

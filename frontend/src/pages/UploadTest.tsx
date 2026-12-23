@@ -34,7 +34,7 @@ export function UploadTest() {
   }
 
   return (
-    <div className="space-y-6 max-w-3xl">
+    <div className="space-y-6 max-w-5xl">
       <div>
         <h1 className="text-2xl font-bold text-white flex items-center gap-2">
           <Upload className="h-6 w-6 text-cyan-400" />
@@ -83,12 +83,49 @@ export function UploadTest() {
         )}
 
         {result && (
-          <div className="rounded-lg border border-cyan-400/30 bg-navy-950/70 p-4 text-xs space-y-2">
-            <div className="font-semibold text-white">{result.filename}</div>
-            <div className="text-slate-300">
-              Rows received: {result.rows_received} • Rows scored: {result.rows_scored}
+          <div className="rounded-lg border border-cyan-400/30 bg-navy-950/70 p-4 text-xs space-y-3">
+            <div>
+              <div className="font-semibold text-white">{result.filename}</div>
+              <div className="text-slate-300">
+                Rows received: {result.rows_received} • Rows scored: {result.rows_scored}
+              </div>
+              <div className="text-amber-200 mt-0.5">{result.message}</div>
             </div>
-            <div className="text-amber-200">{result.message}</div>
+
+            {result.predictions && result.predictions.length > 0 && (
+              <div className="overflow-x-auto max-h-96 border border-slate-800 rounded-lg">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-navy-900 text-slate-400 sticky top-0">
+                    <tr>
+                      <th className="px-3 py-2">#</th>
+                      <th className="px-3 py-2">Verdict</th>
+                      <th className="px-3 py-2">Tier</th>
+                      <th className="px-3 py-2">T1</th>
+                      <th className="px-3 py-2">T2</th>
+                      <th className="px-3 py-2">ATT&CK</th>
+                      <th className="px-3 py-2">Explanation</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 font-mono">
+                    {result.predictions.map((p: any) => (
+                      <tr key={p.row}>
+                        <td className="px-3 py-1.5 text-slate-400">{p.row}</td>
+                        <td className={`px-3 py-1.5 font-sans font-semibold ${p.is_alert ? 'text-red-300' : 'text-cyan-300'}`}>
+                          {p.predicted_family}
+                        </td>
+                        <td className="px-3 py-1.5 text-slate-300">{p.tier_reached}</td>
+                        <td className="px-3 py-1.5 text-slate-200">{Number(p.tier1_score).toFixed(3)}</td>
+                        <td className="px-3 py-1.5 text-slate-200">
+                          {p.tier2_score != null ? Number(p.tier2_score).toFixed(3) : '—'}
+                        </td>
+                        <td className="px-3 py-1.5 text-amber-200">{p.mitre_id || '—'}</td>
+                        <td className="px-3 py-1.5 font-sans text-slate-300 max-w-xs truncate">{p.explanation}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </div>

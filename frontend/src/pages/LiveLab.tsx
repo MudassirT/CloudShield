@@ -102,13 +102,20 @@ export function LiveLab({
   }, [running])
 
   const sendReplayRequest = (family: string) => {
+    const mapped = family === 'Unknown' ? 'Botnet' : family
     setActiveFamily(family)
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ family, tenant_id: selectedTenant }))
+      wsRef.current.send(JSON.stringify({ family: mapped, tenant_id: selectedTenant, speed }))
     } else if (!running) {
       setRunning(true)
     }
   }
+
+  useEffect(() => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ speed, tenant_id: selectedTenant }))
+    }
+  }, [speed, selectedTenant])
 
   const latest = flows[0]
 

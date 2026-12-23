@@ -35,6 +35,11 @@ export function OurResults() {
       ]
     : []
 
+  const lastSeed = metricsState?.ok ? metricsState.data.last_seed_detail : null
+  const perClass = lastSeed?.per_class_two_tier || {}
+  const unknown = metricsState?.ok ? metricsState.data.unknown_attack_holdout : null
+  const cross = metricsState?.ok ? metricsState.data.cross_dataset_2018_detail : null
+
   return (
     <div className="space-y-6">
       <div>
@@ -56,17 +61,17 @@ export function OurResults() {
             <span>No measured results yet (honesty rule active)</span>
           </div>
           <p className="text-xs text-amber-100/90">{metricsState.detail}</p>
-          <pre className="rounded-lg bg-navy-950 p-3 text-xs text-cyan-200 overflow-x-auto border border-slate-700">
-{`# 1. Place CICIDS2017 CSVs in data/raw/cicids2017/
-# 2. (Optional) Place CSE-CIC-IDS2018 CSV(s) in data/raw/cse-cic-ids2018/
-python ml/prepare_data.py --max-rows-per-file 100000 --holdout-family Botnet
-python ml/train_evaluate.py --seeds 42 100 2026`}
-          </pre>
         </div>
       ) : (
         <div className="space-y-5">
+          {/* 3-seed Phase C summary */}
           <div className="glass rounded-xl p-4 space-y-3">
-            <h2 className="text-sm font-semibold text-white">Tier 1 vs. Tier 2 vs. Two-Tier (Mean across seeds)</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-white">
+                3-Seed Summary (Phase C, Seeds: {(metricsState.data.seeds || []).join(', ')})
+              </h2>
+              <span className="text-[11px] text-slate-400">Original unclamped val-tuned run</span>
+            </div>
             <div className="h-72">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={comparisonRows}>
@@ -83,6 +88,86 @@ python ml/train_evaluate.py --seeds 42 100 2026`}
             </div>
           </div>
 
+          {/* Phase D clamped operating point */}
+          {lastSeed && (
+            <div className="glass rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-700/60">
+                <h2 className="text-sm font-semibold text-white">
+                  Phase D — Clamped Operating Point (Last Seed: t1 ≤ 0.30, t2 ≤ 0.50)
+                </h2>
+                <p className="text-[11px] text-slate-400 mt-0.5">{lastSeed.note || 'Validation-side threshold clamp.'}</p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-navy-950/80 text-slate-400">
+                    <tr>
+                      <th className="px-4 py-2">Pipeline</th>
+                      <th className="px-4 py-2">Precision</th>
+                      <th className="px-4 py-2">Recall</th>
+                      <th className="px-4 py-2">FPR</th>
+                      <th className="px-4 py-2">MCC</th>
+                      <th className="px-4 py-2">Confusion (TN / FP / FN / TP)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 font-mono">
+                    {[
+                      { name: 'Tier 1 only (RF)', m: lastSeed.tier1_only },
+                      { name: 'Tier 2 only (HGB)', m: lastSeed.tier2_only },
+                      { name: 'Two-Tier (live)', m: lastSeed.two_tier },
+                    ].map(({ name, m }) => (
+                      <tr key={name}>
+                        <td className="px-4 py-2 font-sans font-medium text-white">{name}</td>
+                        <td className="px-4 py-2 text-cyan-200">{(m.precision * 100).toFixed(2)}%</td>
+                        <td className="px-4 py-2 text-cyan-200">{(m.recall * 100).toFixed(2)}%</td>
+                        <td className="px-4 py-2 text-amber-200">{(m.fpr * 100).toFixed(2)}%</td>
+                        <td className="px-4 py-2 text-white">{m.mcc.toFixed(4)}</td>
+                        <td className="px-4 py-2 text-slate-300">
+                          {m.confusion_matrix.tn} / {m.confusion_matrix.fp} / {m.confusion_matrix.fn} / {m.confusion_matrix.tp}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Per-class table */}
+          {Object.keys(perClass).length > 0 && (
+            <div className="glass rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-700/60">
+                <h2 className="text-sm font-semibold text-white">Per-Class Performance (Two-Tier, Last Seed)</h2>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-navy-950/80 text-slate-400">
+                    <tr>
+                      <th className="px-4 py-2">Family</th>
+                      <th className="px-4 py-2">Precision</th>
+                      <th className="px-4 py-2">Recall</th>
+                      <th className="px-4 py-2">F1</th>
+                      <th className="px-4 py-2">Support</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 font-mono">
+                    {Object.entries(perClass).map(([fam, vals]: [string, any]) => (
+                      <tr key={fam}>
+                        <td className="px-4 py-2 font-sans font-medium text-white">{fam}</td>
+                        <td className="px-4 py-2 text-slate-200">{(vals.precision * 100).toFixed(2)}%</td>
+                        <td className={`px-4 py-2 ${vals.recall >= 0.8 ? 'text-cyan-300' : vals.recall >= 0.3 ? 'text-amber-300' : 'text-red-300'}`}>
+                          {(vals.recall * 100).toFixed(2)}%
+                        </td>
+                        <td className="px-4 py-2 text-slate-200">{(vals.f1 * 100).toFixed(2)}%</td>
+                        <td className="px-4 py-2 text-slate-400">{vals.support.toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Cost / Unknown Holdout / Hardware */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
             <div className="glass rounded-xl p-4 space-y-1">
               <div className="text-slate-400">Cost Formula (Measured)</div>
@@ -94,25 +179,30 @@ python ml/train_evaluate.py --seeds 42 100 2026`}
                 Escalation rate p = {(metricsState.data.cost_and_latency.escalation_rate_p * 100).toFixed(1)}%
               </div>
             </div>
+
             <div className="glass rounded-xl p-4 space-y-1">
-              <div className="text-slate-400">Unknown Attack Holdout Recall</div>
+              <div className="text-slate-400">Unknown Holdout ({unknown?.holdout_family || 'Botnet'}, {unknown?.rows || 0} rows)</div>
               <div>
-                Without anomaly route:{' '}
+                Recall (p98 strict):{' '}
                 <strong className="font-mono text-red-300">
-                  {metricsState.data.unknown_attack_holdout.recall_without_anomaly_route
-                    ? `${(metricsState.data.unknown_attack_holdout.recall_without_anomaly_route.mean * 100).toFixed(1)}%`
-                    : 'N/A'}
+                  {unknown?.recall_with_anomaly_route ? `${(unknown.recall_with_anomaly_route.mean * 100).toFixed(2)}%` : 'N/A'}
                 </strong>
               </div>
-              <div>
-                With anomaly route:{' '}
-                <strong className="font-mono text-cyan-300">
-                  {metricsState.data.unknown_attack_holdout.recall_with_anomaly_route
-                    ? `${(metricsState.data.unknown_attack_holdout.recall_with_anomaly_route.mean * 100).toFixed(1)}%`
-                    : 'N/A'}
-                </strong>
-              </div>
+              {unknown?.recall_high_sensitivity_p90 && (
+                <div>
+                  Recall (p90 sensitive):{' '}
+                  <strong className="font-mono text-amber-300">
+                    {(unknown.recall_high_sensitivity_p90.recall_with_anomaly_route_p90 * 100).toFixed(2)}%
+                  </strong>
+                </div>
+              )}
+              {unknown?.separability_roc_auc_vs_val_norm && (
+                <div className="text-[11px] text-slate-400 pt-1">
+                  ROC-AUC vs normal: AE {unknown.separability_roc_auc_vs_val_norm.autoencoder_mse.toFixed(3)} • RF {unknown.separability_roc_auc_vs_val_norm.tier1_rf.toFixed(3)} • ISO {unknown.separability_roc_auc_vs_val_norm.isolation_forest.toFixed(3)}
+                </div>
+              )}
             </div>
+
             <div className="glass rounded-xl p-4 space-y-1">
               <div className="text-slate-400">Hardware &amp; Memory</div>
               <div className="text-slate-200">{metricsState.data.hardware.platform}</div>
@@ -122,6 +212,33 @@ python ml/train_evaluate.py --seeds 42 100 2026`}
               </div>
             </div>
           </div>
+
+          {/* Cross-Dataset 2018 Honest Drop Panel */}
+          {cross && (
+            <div className="glass rounded-xl border border-amber-400/30 p-5 space-y-3">
+              <h2 className="text-sm font-semibold text-amber-200">
+                Cross-Dataset Test — CSE-CIC-IDS2018 ({cross.rows.toLocaleString()} rows)
+              </h2>
+              <p className="text-xs text-slate-300">{cross.note}</p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
+                <div className="rounded-lg bg-navy-950/70 p-3 border border-slate-800">
+                  <div className="text-slate-400 font-sans">Tier 1 RF</div>
+                  <div className="text-cyan-300 mt-1">ROC-AUC: {cross.separability_roc_auc.tier1_rf.toFixed(4)}</div>
+                  <div className="text-slate-300">PR-AUC: {cross.separability_pr_auc.tier1_rf.toFixed(4)}</div>
+                </div>
+                <div className="rounded-lg bg-navy-950/70 p-3 border border-slate-800">
+                  <div className="text-slate-400 font-sans">IsolationForest</div>
+                  <div className="text-cyan-300 mt-1">ROC-AUC: {cross.separability_roc_auc.isolation_forest.toFixed(4)}</div>
+                  <div className="text-slate-300">PR-AUC: {cross.separability_pr_auc.isolation_forest.toFixed(4)}</div>
+                </div>
+                <div className="rounded-lg bg-navy-950/70 p-3 border border-red-400/30">
+                  <div className="text-slate-400 font-sans">Autoencoder MSE</div>
+                  <div className="text-red-300 mt-1">ROC-AUC: {cross.separability_roc_auc.autoencoder_mse.toFixed(4)}</div>
+                  <div className="text-slate-300">PR-AUC: {cross.separability_pr_auc.autoencoder_mse.toFixed(4)}</div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

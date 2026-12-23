@@ -226,14 +226,18 @@ async def ws_replay(websocket: WebSocket):
 
     tenants = list_tenants() or [{"id": "tenant-a", "threshold": 0.35, "shadow_mode": True}]
     idx = 0
+    delay_map = {"slow": 1.5, "normal": 0.8, "fast": 0.25}
+    current_delay = delay_map["normal"]
     try:
         while True:
-            # Optional non-blocking control message: {"family": "DDoS", "tenant_id": "tenant-a"}
+            # Optional non-blocking control message: {"family": "DDoS", "tenant_id": "tenant-a", "speed": "fast"}
             requested_family = None
             tenant = tenants[idx % len(tenants)]
             try:
                 msg = await asyncio.wait_for(websocket.receive_json(), timeout=0.05)
                 requested_family = msg.get("family")
+                if msg.get("speed") in delay_map:
+                    current_delay = delay_map[msg["speed"]]
                 if msg.get("tenant_id"):
                     for t in tenants:
                         if t["id"] == msg["tenant_id"]:
@@ -243,7 +247,8 @@ async def ws_replay(websocket: WebSocket):
                 pass
 
             if requested_family:
-                candidates = [r for r in pool if r.get("family", "").lower() == requested_family.lower()]
+                lookup_fam = "Botnet" if requested_family.lower() == "unknown" else requested_family
+                candidates = [r for r in pool if r.get("family", "").lower() == lookup_fam.lower()]
                 row = candidates[idx % len(candidates)] if candidates else pool[idx % len(pool)]
             else:
                 row = pool[idx % len(pool)]
@@ -298,6 +303,6 @@ async def ws_replay(websocket: WebSocket):
                 event["alert_id"] = saved["id"]
 
             await websocket.send_json(event)
-            await asyncio.sleep(0.8)
+            await asyncio.sleep(current_delay)
     except WebSocketDisconnect:
         return
