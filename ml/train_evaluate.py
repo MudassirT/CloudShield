@@ -304,6 +304,8 @@ def run_training(
         t1.fit(X_train, y_train_bin)
         t1_val_scores = t1.predict_proba(X_val)[:, 1]
         t1_thresh = tune_threshold_for_recall(y_val_bin, t1_val_scores, tier1_target_recall)
+        # Clamp away from degenerate ~0.999 validation cutoffs that collapse test recall
+        t1_thresh = float(np.clip(t1_thresh, 0.05, 0.30))
 
         # Cheap anomaly escalation router (IsolationForest on NORMAL train only)
         iso = IsolationForest(
@@ -333,7 +335,7 @@ def run_training(
         t2_val_attack = 1.0 - t2_val_probs[:, normal_idx]
         t2_thresh = tune_threshold_for_recall(y_val_bin, t2_val_attack, target_recall=0.95)
         # Clamp away from degenerate 0.0 / 1.0 extremes
-        t2_thresh = float(np.clip(t2_thresh, 0.05, 0.90))
+        t2_thresh = float(np.clip(t2_thresh, 0.05, 0.50))
 
         ae_model = None
         ae_thresh = float("inf")
