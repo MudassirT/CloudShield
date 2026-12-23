@@ -1,0 +1,41 @@
+# Raw and processed datasets (keep large files and licensed data out of git)
+data/raw/*
+!data/raw/.gitkeep
+!data/raw/cicids2017/.gitkeep
+!data/raw/cse-cic-ids2018/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+
+# Trained model binaries
+ml/models/*
+!ml/models/.gitkeep
+
+# Local databases & secrets
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.local
+.env.*.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
