@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import { Shield } from 'lucide-react'
 import { fetchStatus, fetchTenants } from './lib/api'
 import type { AudienceMode, PageId, SystemStatus, Tenant } from './lib/types'
@@ -86,18 +87,30 @@ export function App() {
         </div>
       </header>
 
+      <MotionConfig reducedMotion="user">
       <main className="mx-auto max-w-7xl px-4 py-6">
-        {page === 'home' && <HomePage mode={mode} onNavigate={setPage} />}
-        {page === 'live-lab' && <LiveLab mode={mode} status={status} tenants={tenants} />}
-        {page === 'analyst-desk' && (
-          <AnalystDesk mode={mode} tenants={tenants} onTenantsChange={setTenants} />
-        )}
-        {page === 'why-accuracy-lies' && <WhyAccuracyLies mode={mode} />}
-        {page === 'research' && <ResearchPage />}
-        {page === 'our-results' && <OurResults />}
-        {page === 'upload-test' && <UploadTest />}
-        {page === 'about' && <AboutPage />}
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={page}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.18 }}
+          >
+            {page === 'home' && <HomePage mode={mode} onNavigate={setPage} />}
+            {page === 'live-lab' && <LiveLab mode={mode} status={status} tenants={tenants} />}
+            {page === 'analyst-desk' && (
+              <AnalystDesk mode={mode} tenants={tenants} onTenantsChange={setTenants} />
+            )}
+            {page === 'why-accuracy-lies' && <WhyAccuracyLies mode={mode} />}
+            {page === 'research' && <ResearchPage />}
+            {page === 'our-results' && <OurResults />}
+            {page === 'upload-test' && <UploadTest />}
+            {page === 'about' && <AboutPage />}
+          </motion.div>
+        </AnimatePresence>
       </main>
+      </MotionConfig>
     </div>
   )
 }
