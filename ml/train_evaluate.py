@@ -41,47 +41,7 @@ from sklearn.metrics import (
     precision_recall_fscore_support,
     roc_curve,
 )
-from sklearn.preprocessing import RobustScaler
-
-
-class ClippedLogScaler:
-    """Train-fitted signed-log1p + quantile clipping + RobustScaler.
-
-    Fixes the autoencoder MSE explosion caused by extreme CICFlowMeter rate
-    outliers (e.g., Flow Bytes/s > 1e9) without leaking validation/test stats.
-    """
-
-    def __init__(self, low_q: float = 0.001, high_q: float = 0.999, clip_z: float = 15.0):
-        self.low_q = low_q
-        self.high_q = high_q
-        self.clip_z = clip_z
-        self.low_: np.ndarray | None = None
-        self.high_: np.ndarray | None = None
-        self.robust_ = RobustScaler()
-
-    @staticmethod
-    def _signed_log1p(X: np.ndarray) -> np.ndarray:
-        X = np.asarray(X, dtype=np.float32)
-        return np.sign(X) * np.log1p(np.abs(X))
-
-    def fit(self, X: np.ndarray) -> "ClippedLogScaler":
-        Xl = self._signed_log1p(X)
-        self.low_ = np.quantile(Xl, self.low_q, axis=0).astype(np.float32)
-        self.high_ = np.quantile(Xl, self.high_q, axis=0).astype(np.float32)
-        Xc = np.clip(Xl, self.low_, self.high_)
-        self.robust_.fit(Xc)
-        return self
-
-    def transform(self, X: np.ndarray) -> np.ndarray:
-        if self.low_ is None or self.high_ is None:
-            raise RuntimeError("ClippedLogScaler must be fitted before transform().")
-        Xl = self._signed_log1p(X)
-        Xc = np.clip(Xl, self.low_, self.high_)
-        Xs = self.robust_.transform(Xc).astype(np.float32)
-        return np.clip(np.nan_to_num(Xs, nan=0.0, posinf=self.clip_z, neginf=-self.clip_z), -self.clip_z, self.clip_z)
-
-    def fit_transform(self, X: np.ndarray) -> np.ndarray:
-        return self.fit(X).transform(X)
+from ml.scalers import ClippedLogScaler
 
 # Optional heavy libraries — gracefully detected with clear messages.
 try:
@@ -356,15 +316,24 @@ def run_training(
         val_anom_scores = -iso.score_samples(X_val_normal)
         anom_thresh = float(np.percentile(val_anom_scores, 98.0))
 
-        # Tier 2: Stronger multi-class classifier + Autoencoder on NORMAL train only
+        # Tier 2: Stronger multi-class classifier (balanced weights so rare attacks aren't crushed)
+        # + Autoencoder on NORMAL train only
         t2 = HistGradientBoostingClassifier(
             max_iter=150,
             max_depth=10,
+            class_weight="balanced",
             random_state=seed,
         )
         t2.fit(X_train, y_train_fam)
         t2_classes = list(t2.classes_)
         normal_idx = t2_classes.index("Normal") if "Normal" in t2_classes else 0
+
+        # Tune Tier 2 binary threshold on VALIDATION data only (never test!)
+        t2_val_probs = t2.predict_proba(X_val)
+        t2_val_attack = 1.0 - t2_val_probs[:, normal_idx]
+        t2_thresh = tune_threshold_for_recall(y_val_bin, t2_val_attack, target_recall=0.95)
+        # Clamp away from degenerate 0.0 / 1.0 extremes
+        t2_thresh = float(np.clip(t2_thresh, 0.05, 0.90))
 
         ae_model = None
         ae_thresh = float("inf")
@@ -393,7 +362,7 @@ def run_training(
                     # Phase B fix: keep predicted family consistent with binary AE alert
                     esc_preds = np.where(esc_ae & (esc_preds == "Normal"), "UnknownAnomaly", esc_preds)
                 pred_fam[esc_mask] = esc_preds
-            final_pred = ((s2_attack >= 0.5) | ae_flag).astype(int)
+            final_pred = ((s2_attack >= t2_thresh) | ae_flag).astype(int)
             # Phase B fix: retain continuous Tier 1 ranking on un-escalated flows so PR-AUC / FPR@95% are meaningful
             final_score = np.where(
                 esc_mask,
@@ -408,10 +377,10 @@ def run_training(
         m1 = binary_metrics(y_test_bin, t1_test_pred, t1_test_scores)
         tier1_seed_metrics.append({k: m1[k] for k in ["precision", "recall", "f1", "macro_f1", "pr_auc", "mcc", "fpr", "fpr_at_95_recall"]})
 
-        # Evaluate Tier 2 only (every flow goes through Tier 2)
+        # Evaluate Tier 2 only (every flow goes through Tier 2, same val-tuned t2_thresh)
         t2_probs = t2.predict_proba(X_test)
         t2_test_scores = 1.0 - t2_probs[:, normal_idx]
-        t2_test_pred = (t2_test_scores >= 0.5).astype(int)
+        t2_test_pred = (t2_test_scores >= t2_thresh).astype(int)
         m2 = binary_metrics(y_test_bin, t2_test_pred, t2_test_scores)
         tier2_seed_metrics.append({k: m2[k] for k in ["precision", "recall", "f1", "macro_f1", "pr_auc", "mcc", "fpr", "fpr_at_95_recall"]})
 
@@ -443,12 +412,12 @@ def run_training(
             cross_seed_metrics.append({k: mc[k] for k in ["precision", "recall", "f1", "macro_f1", "pr_auc", "mcc", "fpr"]})
 
         # Keep last seed bundle for deployment + latency measurement
-        final_bundle = (t1, t1_thresh, iso, anom_thresh, t2, ae_model, ae_thresh, m1, m2, mtt, tt_fam, esc_mask)
+        final_bundle = (t1, t1_thresh, iso, anom_thresh, t2, t2_thresh, ae_model, ae_thresh, m1, m2, mtt, tt_fam, esc_mask)
 
     _, peak_mem_bytes = tracemalloc.get_traced_memory()
     tracemalloc.stop()
 
-    t1, t1_thresh, iso, anom_thresh, t2, ae_model, ae_thresh, m1, m2, mtt, tt_fam, esc_mask = final_bundle
+    t1, t1_thresh, iso, anom_thresh, t2, t2_thresh, ae_model, ae_thresh, m1, m2, mtt, tt_fam, esc_mask = final_bundle
 
     # Latency benchmarks on test slice
     bench_X = X_test[: min(5000, len(X_test))]
@@ -478,6 +447,7 @@ def run_training(
             "iso_forest": iso,
             "anomaly_threshold": anom_thresh,
             "tier2_hgb": t2,
+            "tier2_threshold": t2_thresh,
             "ae_threshold": ae_thresh,
             "has_autoencoder": ae_model is not None,
         },
@@ -497,11 +467,17 @@ def run_training(
             "peak_python_memory_mb": round(peak_mem_bytes / (1024 * 1024), 2),
         },
         "models_used": {
-            "tier1": "RandomForestClassifier (100 trees, max_depth=16)",
+            "tier1": "RandomForestClassifier (100 trees, max_depth=16, balanced_subsample)",
             "anomaly_router": "IsolationForest (60 trees, normal train only)",
-            "tier2_supervised": "HistGradientBoostingClassifier (150 iter, max_depth=10)",
-            "tier2_autoencoder": f"PyTorch FlowAutoencoder ({ae_epochs} epochs, normal train only)" if ae_model else "disabled (torch not installed)",
+            "tier2_supervised": "HistGradientBoostingClassifier (150 iter, max_depth=10, class_weight=balanced)",
+            "tier2_autoencoder": f"PyTorch FlowAutoencoder ({ae_epochs} epochs, normal train only, ClippedLogScaler)" if ae_model else "disabled (torch not installed)",
             "shap_available": HAS_SHAP,
+        },
+        "thresholds_last_seed": {
+            "tier1_threshold": t1_thresh,
+            "anomaly_threshold": anom_thresh,
+            "tier2_threshold": t2_thresh,
+            "ae_threshold": ae_thresh if np.isfinite(ae_thresh) else None,
         },
         "summary_multi_seed": {
             "tier1_only": aggregate_seeds(tier1_seed_metrics),

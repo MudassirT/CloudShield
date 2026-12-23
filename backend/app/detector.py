@@ -25,6 +25,7 @@ try:
 except Exception:
     HAS_TORCH = False
 
+from ml.scalers import ClippedLogScaler  # noqa: F401 (needed for joblib unpickling)
 from ml.train_evaluate import format_plain_explanation
 
 
@@ -114,6 +115,9 @@ class CloudShieldDetector:
                 if ae_flag and pred_family == "Normal":
                     pred_family = "UnknownAnomaly"
 
+            t2_thresh = float(self.bundle.get("tier2_threshold", 0.5))
+            is_alert = (t2_score >= t2_thresh) or ae_flag or (pred_family != "Normal")
+
             # Simple feature-deviation clues (fast fallback when TreeSHAP isn't installed)
             abs_vals = np.abs(vec_scaled[0])
             top_idx = np.argsort(-abs_vals)[:3]
@@ -123,7 +127,8 @@ class CloudShieldDetector:
 
         mitre = self.mitre_map.get(pred_family, {})
         explanation = format_plain_explanation(top_features, pred_family)
-        is_alert = pred_family != "Normal" or ae_flag
+        if not escalated:
+            is_alert = False
 
         return {
             "is_alert": bool(is_alert),

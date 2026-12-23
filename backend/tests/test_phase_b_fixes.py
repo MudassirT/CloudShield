@@ -11,7 +11,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from ml.prepare_data import chronological_split_with_gap, global_deduplicate_features
-from ml.train_evaluate import ClippedLogScaler
+from ml.scalers import ClippedLogScaler
 
 
 def test_global_dedup_removes_cross_file_duplicates():
