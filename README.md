@@ -6,9 +6,9 @@ Interactive web prototype demonstrating the conceptual two-tier architecture fro
 
 > **Honesty notice:**
 > - This site is a **first prototype** of a conceptual proposal — not proof that it works in production clouds.
-> - All traffic is a **replay of recorded public benchmark datasets** (CICIDS2017 / CSE-CIC-IDS2018), never live cloud traffic.
+> - All traffic is a **replay of recorded public benchmark datasets** (CICIDS2017 original UNB ML CSVs + CSE-CIC-IDS2018 `Friday-02-03-2018` sample), never live cloud traffic.
 > - Tenant names (FinTech Corp, E-Health Clinic, SaaS Retail) are **simulated**.
-> - No fake metrics are shipped: `ml/metrics.json` is generated only after you download the real datasets and run Phases 1 & 2.
+> - All metrics come from real training runs saved in `ml/metrics.json` (never fabricated).
 
 ---
 
@@ -72,6 +72,22 @@ Outputs:
 - `data/processed/dataset_manifest.json` & `replay_pool.json`
 - `ml/models/cloudshield_bundle.joblib` & `tier2_autoencoder.pt`
 - `ml/metrics.json` (single source of truth for the **Our Results** page)
+
+---
+
+## Real Measured Results (`ml/metrics.json`)
+
+Dataset: all 8 full CICIDS2017 UNB ML CSVs (globally deduplicated across files, zero cross-split duplicates, `Botnet` 1,948 rows held out). Splits: `381,218` train / `121,788` val / `121,790` test.
+
+**Clamped Operating Point (Phase D, last seed, `t1 <= 0.30`, `t2 <= 0.50`):**
+
+| Pipeline | Precision | Recall | FPR | MCC | Escalation `p` |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Tier 1 only (RF) | 99.86% | 92.09% | 0.12% | 0.9258 | — |
+| Two-Tier (RF + ISO + HGB + AE) | 99.23% | **93.58%** | 0.66% | **0.9332** | 45.2% |
+
+- **Unknown holdout (`Botnet`, 1,948 unseen rows):** `0.00%` recall at strict `p98`, **`27.41%`** recall at high-sensitivity `p90` (`ROC-AUC`: AE `0.7501`, RF `0.7237`, ISO `0.7215`).
+- **Cross-dataset CSE-CIC-IDS2018 (`Friday-02-03-2018`, `Bot` + `Benign`):** RF `ROC-AUC 0.7622 / PR-AUC 0.8543`, ISO `0.7480 / 0.7792`, Autoencoder MSE `0.3417 / 0.5662` (worse than random under cross-dataset shift).
 
 ---
 
