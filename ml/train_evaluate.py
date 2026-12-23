@@ -43,6 +43,46 @@ from sklearn.metrics import (
 )
 from sklearn.preprocessing import RobustScaler
 
+
+class ClippedLogScaler:
+    """Train-fitted signed-log1p + quantile clipping + RobustScaler.
+
+    Fixes the autoencoder MSE explosion caused by extreme CICFlowMeter rate
+    outliers (e.g., Flow Bytes/s > 1e9) without leaking validation/test stats.
+    """
+
+    def __init__(self, low_q: float = 0.001, high_q: float = 0.999, clip_z: float = 15.0):
+        self.low_q = low_q
+        self.high_q = high_q
+        self.clip_z = clip_z
+        self.low_: np.ndarray | None = None
+        self.high_: np.ndarray | None = None
+        self.robust_ = RobustScaler()
+
+    @staticmethod
+    def _signed_log1p(X: np.ndarray) -> np.ndarray:
+        X = np.asarray(X, dtype=np.float32)
+        return np.sign(X) * np.log1p(np.abs(X))
+
+    def fit(self, X: np.ndarray) -> "ClippedLogScaler":
+        Xl = self._signed_log1p(X)
+        self.low_ = np.quantile(Xl, self.low_q, axis=0).astype(np.float32)
+        self.high_ = np.quantile(Xl, self.high_q, axis=0).astype(np.float32)
+        Xc = np.clip(Xl, self.low_, self.high_)
+        self.robust_.fit(Xc)
+        return self
+
+    def transform(self, X: np.ndarray) -> np.ndarray:
+        if self.low_ is None or self.high_ is None:
+            raise RuntimeError("ClippedLogScaler must be fitted before transform().")
+        Xl = self._signed_log1p(X)
+        Xc = np.clip(Xl, self.low_, self.high_)
+        Xs = self.robust_.transform(Xc).astype(np.float32)
+        return np.clip(np.nan_to_num(Xs, nan=0.0, posinf=self.clip_z, neginf=-self.clip_z), -self.clip_z, self.clip_z)
+
+    def fit_transform(self, X: np.ndarray) -> np.ndarray:
+        return self.fit(X).transform(X)
+
 # Optional heavy libraries — gracefully detected with clear messages.
 try:
     import torch
@@ -275,8 +315,8 @@ def run_training(
     y_test_bin = test_df["is_attack"].to_numpy(dtype=int)
     y_test_fam = test_df["family"].to_numpy()
 
-    # Fit scaler on TRAIN data only (zero leakage!)
-    scaler = RobustScaler()
+    # Fit clipped log scaler on TRAIN data only (zero leakage, prevents AE explosion!)
+    scaler = ClippedLogScaler()
     X_train = scaler.fit_transform(X_train_raw)
     X_val = scaler.transform(X_val_raw)
     X_test = scaler.transform(X_test_raw)
@@ -345,12 +385,21 @@ def run_training(
                 X_esc = X_arr[esc_mask]
                 probs = t2.predict_proba(X_esc)
                 s2_attack[esc_mask] = 1.0 - probs[:, normal_idx]
-                pred_fam[esc_mask] = t2.classes_[np.argmax(probs, axis=1)]
+                esc_preds = t2.classes_[np.argmax(probs, axis=1)].copy()
                 if ae_model is not None:
                     err = autoencoder_errors(ae_model, X_esc)
-                    ae_flag[esc_mask] = err >= ae_thresh
+                    esc_ae = err >= ae_thresh
+                    ae_flag[esc_mask] = esc_ae
+                    # Phase B fix: keep predicted family consistent with binary AE alert
+                    esc_preds = np.where(esc_ae & (esc_preds == "Normal"), "UnknownAnomaly", esc_preds)
+                pred_fam[esc_mask] = esc_preds
             final_pred = ((s2_attack >= 0.5) | ae_flag).astype(int)
-            final_score = np.maximum(s2_attack, ae_flag.astype(float) * 0.85)
+            # Phase B fix: retain continuous Tier 1 ranking on un-escalated flows so PR-AUC / FPR@95% are meaningful
+            final_score = np.where(
+                esc_mask,
+                np.maximum(s2_attack, ae_flag.astype(float) * 0.85),
+                s1 * 0.49,
+            )
             return final_pred, final_score, pred_fam, esc_mask, s1
 
         # Evaluate Tier 1 only

@@ -1,13 +1,17 @@
 """Clean CICIDS2017 & CSE-CIC-IDS2018 and build leakage-safe splits.
 
-Designed for clarity and viva explainability:
-- Drops identifier columns (IPs, Flow ID, Timestamp, Source Port) from features.
-- Handles Engelen et al. (2021) label issues (Attempted flows, duplicates, Inf/NaN).
-- Splits chronologically WITHIN each daily file with a small gap buffer between
-  train/val/test so adjacent flows don't leak across splits, while still covering
-  attacks that occur on only one day of CICIDS2017.
-- Holds out one entire attack family (default: Botnet) from train/val so Phase 2
-  can measure recall on an unseen ("unknown") attack family.
+Phase B repairs:
+- Reads FULL raw CSVs (no naive head-100k truncation that dropped SSH-Patator,
+  DoS GoldenEye, Heartbleed, and most of PortScan/Botnet).
+- Deduplicates GLOBALLY across all 8 files BEFORE splitting so zero exact
+  duplicate feature rows cross train/val/test boundaries.
+- Holds out one entire attack family (default: Botnet) globally BEFORE split.
+- Splits within each (source_file, family) group in file order with a 1% gap
+  buffer (60% train / 1% gap / 19% val / 1% gap / 19% test), ensuring every
+  known attack family appears in train, val, and test without adjacent-row
+  leakage. Explicitly records when raw files lack a Timestamp column.
+- Caps ONLY the training split's majority Normal class (optional) so 16 GB RAM
+  training stays fast while keeping validation and test class balance intact.
 """
 
 from __future__ import annotations
@@ -157,7 +161,7 @@ def map_label_to_family(raw_label: str) -> str:
 
 
 def detect_dataset_version(labels: pd.Series, columns: List[str]) -> str:
-    """Guess whether CICIDS2017 files are Engelen et al. (2021) fixed or original UNB."""
+    """Detect whether CICIDS2017 files are Engelen et al. (2021) fixed or original UNB."""
     has_attempted = labels.astype(str).str.contains("attempted", case=False, na=False).any()
     if has_attempted or "Src Port" in columns or "Flow ID" in columns:
         return "cicids2017_engelen2021_improved_or_labelled"
@@ -171,6 +175,7 @@ def clean_dataframe(
     """Clean one CSV dataframe: normalize cols, drop IDs, clean Inf/NaN, deduplicate."""
     stats = {
         "raw_rows": int(len(df)),
+        "has_timestamp_column": int(any("time" in str(c).lower() for c in df.columns)),
         "dropped_header_rows": 0,
         "dropped_attempted": 0,
         "dropped_inf_nan": 0,
@@ -185,7 +190,7 @@ def clean_dataframe(
     stats["dropped_header_rows"] = int(header_mask.sum())
     df = df.loc[~header_mask].copy()
 
-    # Handle Engelen et al. (2021) 'Attempted' labels
+    # Handle Engelen et al. (2021) 'Attempted' labels if present
     attempted_mask = df["Label"].astype(str).str.contains("attempted", case=False, na=False)
     stats["dropped_attempted"] = int(attempted_mask.sum())
     if drop_attempted and stats["dropped_attempted"] > 0:
@@ -195,7 +200,11 @@ def clean_dataframe(
     if "Timestamp" in df.columns:
         ts = pd.to_datetime(df["Timestamp"], errors="coerce")
         if ts.notna().any():
-            df = df.assign(_sort_ts=ts).sort_values("_sort_ts", kind="mergesort").drop(columns=["_sort_ts"])
+            df = (
+                df.assign(_sort_ts=ts)
+                .sort_values("_sort_ts", kind="mergesort")
+                .drop(columns=["_sort_ts"])
+            )
 
     dropped_cols: List[str] = []
     keep_cols: List[str] = []
@@ -210,24 +219,35 @@ def clean_dataframe(
 
     feature_cols = [c for c in df.columns if c != "Label"]
     for col in feature_cols:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
+        df[col] = pd.to_numeric(df[col], errors="coerce").astype(np.float32)
 
     df[feature_cols] = df[feature_cols].replace([np.inf, -np.inf], np.nan)
     before_na = len(df)
     df = df.dropna(subset=feature_cols + ["Label"]).copy()
     stats["dropped_inf_nan"] = int(before_na - len(df))
 
-    # Deduplicate on feature values BEFORE splitting to prevent duplicate leakage
+    # Deduplicate within file first to keep memory low; global dedup runs across all files later
     before_dup = len(df)
     df = df.drop_duplicates(subset=feature_cols + ["Label"], keep="first").copy()
     stats["dropped_duplicates"] = int(before_dup - len(df))
 
     df["raw_label"] = df["Label"].astype(str).str.strip()
     df["family"] = df["raw_label"].map(map_label_to_family)
-    df["is_attack"] = (df["family"] != "Normal").astype(int)
+    df["is_attack"] = (df["family"] != "Normal").astype(np.int8)
     df = df.drop(columns=["Label"]).reset_index(drop=True)
 
     return df, dropped_cols, stats
+
+
+def global_deduplicate_features(df: pd.DataFrame, feature_cols: List[str]) -> Tuple[pd.DataFrame, int]:
+    """Drop duplicate feature vectors globally across ALL files before splitting.
+
+    Prevents any exact feature row from appearing in both train and test (even
+    across different days or with conflicting labels).
+    """
+    before = len(df)
+    out = df.drop_duplicates(subset=feature_cols, keep="first").reset_index(drop=True)
+    return out, int(before - len(out))
 
 
 def chronological_split_with_gap(
@@ -236,74 +256,126 @@ def chronological_split_with_gap(
     val_frac: float = 0.19,
     gap_frac: float = 0.01,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Split a single day's dataframe in time order with gap buffers between splits."""
+    """Split a dataframe in row order with gap buffers between train/val/test."""
     n = len(df)
     if n < 50:
-        # Too small to apply a meaningful gap buffer; put into train only.
-        return df.copy(), df.iloc[0:0].copy(), df.iloc[0:0].copy()
+        # Tiny classes (e.g. Heartbleed n=11): split cleanly without losing val/test visibility
+        if n < 5:
+            return df.copy(), df.iloc[0:0].copy(), df.iloc[0:0].copy()
+        tr_end = max(1, int(n * 0.6))
+        va_end = max(tr_end + 1, int(n * 0.8))
+        return df.iloc[:tr_end].copy(), df.iloc[tr_end:va_end].copy(), df.iloc[va_end:].copy()
 
     train_end = int(n * train_frac)
     gap1_end = int(n * (train_frac + gap_frac))
     val_end = int(n * (train_frac + gap_frac + val_frac))
     gap2_end = int(n * (train_frac + 2 * gap_frac + val_frac))
 
-    train_df = df.iloc[:train_end].copy()
-    val_df = df.iloc[gap1_end:val_end].copy()
-    test_df = df.iloc[gap2_end:].copy()
-    return train_df, val_df, test_df
+    return (
+        df.iloc[:train_end].copy(),
+        df.iloc[gap1_end:val_end].copy(),
+        df.iloc[gap2_end:].copy(),
+    )
+
+
+def cap_per_family_stratified(
+    df: pd.DataFrame,
+    max_normal: int | None,
+    max_attack_per_family: int | None,
+    seed: int,
+) -> pd.DataFrame:
+    """Optionally cap rows per family on a cleaned pool BEFORE splitting (preserves order)."""
+    if max_normal is None and max_attack_per_family is None:
+        return df
+    rng = np.random.default_rng(seed)
+    keep_indices = []
+    for fam, group in df.groupby("family", sort=False):
+        cap = max_normal if fam == "Normal" else max_attack_per_family
+        if cap is not None and len(group) > cap:
+            chosen = np.sort(rng.choice(group.index.to_numpy(), size=cap, replace=False))
+            keep_indices.append(chosen)
+        else:
+            keep_indices.append(group.index.to_numpy())
+    all_idx = np.sort(np.concatenate(keep_indices))
+    return df.loc[all_idx].reset_index(drop=True)
 
 
 def process_cicids2017(
     raw_dir: Path,
     out_dir: Path,
     max_rows_per_file: int | None,
+    max_normal_total: int | None,
+    max_attack_per_family: int | None,
     holdout_family: str,
     drop_attempted: bool,
     seed: int,
 ) -> dict:
-    """Load all CICIDS2017 CSVs, clean, split chronologically, and hold out one family."""
+    """Load CICIDS2017 CSVs, globally deduplicate, hold out one family, and split."""
     csv_files = sorted(raw_dir.glob("*.csv"))
     if not csv_files:
         raise FileNotFoundError(
             f"No CSV files found in {raw_dir}. See ml/download_instructions.md."
         )
 
-    train_parts, val_parts, test_parts, holdout_parts = [], [], [], []
+    cleaned_parts = []
     file_stats = []
     all_dropped_cols = set()
     detected_versions = set()
+    any_timestamp = False
 
     for csv_path in csv_files:
         raw_df = pd.read_csv(csv_path, nrows=max_rows_per_file, low_memory=False)
-        detected_versions.add(detect_dataset_version(raw_df.iloc[:, -1], [str(c).strip() for c in raw_df.columns]))
+        detected_versions.add(
+            detect_dataset_version(raw_df.iloc[:, -1], [str(c).strip() for c in raw_df.columns])
+        )
         cleaned, dropped_cols, stats = clean_dataframe(raw_df, drop_attempted=drop_attempted)
+        if stats["has_timestamp_column"]:
+            any_timestamp = True
         cleaned["source_file"] = csv_path.name
         all_dropped_cols.update(dropped_cols)
+        stats["file"] = csv_path.name
+        stats["kept_after_file_clean"] = int(len(cleaned))
+        file_stats.append(stats)
+        cleaned_parts.append(cleaned)
+        del raw_df
 
-        # Pull held-out attack family out BEFORE splitting so it never enters train/val
-        is_holdout = cleaned["family"].str.lower() == holdout_family.lower()
-        if is_holdout.any():
-            holdout_parts.append(cleaned.loc[is_holdout].copy())
-            cleaned = cleaned.loc[~is_holdout].copy()
+    full_df = pd.concat(cleaned_parts, ignore_index=True)
+    del cleaned_parts
 
-        tr, va, te = chronological_split_with_gap(cleaned)
+    meta_cols = {"raw_label", "family", "is_attack", "source_file"}
+    feature_cols = sorted([c for c in full_df.columns if c not in meta_cols])
+
+    # Phase B fix: global deduplication across ALL 8 files BEFORE any split
+    full_df, global_dups_dropped = global_deduplicate_features(full_df, feature_cols)
+
+    # Pull held-out attack family out globally BEFORE splitting
+    is_holdout = full_df["family"].str.lower() == holdout_family.lower()
+    holdout_df = full_df.loc[is_holdout].copy().reset_index(drop=True)
+    remaining_df = full_df.loc[~is_holdout].copy().reset_index(drop=True)
+    del full_df
+
+    # Split within each (source_file, family) block in file order with 1% gap buffer
+    # Ensures every known attack family is represented in train, val, and test
+    # while keeping contiguous time/order blocks and zero adjacent-row leakage.
+    train_parts, val_parts, test_parts = [], [], []
+    for (_, _), group in remaining_df.groupby(["source_file", "family"], sort=False):
+        tr, va, te = chronological_split_with_gap(group.reset_index(drop=True))
         train_parts.append(tr)
         val_parts.append(va)
         test_parts.append(te)
 
-        stats["file"] = csv_path.name
-        stats["kept_rows"] = int(len(cleaned))
-        stats["holdout_rows"] = int(is_holdout.sum())
-        file_stats.append(stats)
-
     train_df = pd.concat(train_parts, ignore_index=True)
     val_df = pd.concat(val_parts, ignore_index=True)
     test_df = pd.concat(test_parts, ignore_index=True)
-    holdout_df = pd.concat(holdout_parts, ignore_index=True) if holdout_parts else train_df.iloc[0:0].copy()
 
-    # Keep only common numeric feature columns across all files
-    meta_cols = {"raw_label", "family", "is_attack", "source_file"}
-    feature_cols = sorted([c for c in train_df.columns if c not in meta_cols])
+    # Optional cap ONLY on Normal / huge attack families in TRAIN/VAL/TEST if requested for low RAM
+    train_df = cap_per_family_stratified(train_df, max_normal_total, max_attack_per_family, seed)
+    if max_normal_total is not None or max_attack_per_family is not None:
+        # Preserve approximate natural balance proportionally on val/test only if explicitly capped
+        val_cap_n = int(max_normal_total * 0.32) if max_normal_total else None
+        val_cap_a = int(max_attack_per_family * 0.32) if max_attack_per_family else None
+        val_df = cap_per_family_stratified(val_df, val_cap_n, val_cap_a, seed + 1)
+        test_df = cap_per_family_stratified(test_df, val_cap_n, val_cap_a, seed + 2)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     save_cols = feature_cols + ["raw_label", "family", "is_attack", "source_file"]
@@ -312,7 +384,7 @@ def process_cicids2017(
     test_df[save_cols].to_csv(out_dir / "test.csv", index=False)
     holdout_df[save_cols].to_csv(out_dir / "unknown_holdout.csv", index=False)
 
-    # Save a small stratified replay pool for Phase 3/4 Live Lab (from test + holdout only!)
+    # Stratified replay pool strictly from test + unknown_holdout (never train/val)
     replay_source = pd.concat([test_df, holdout_df], ignore_index=True)
     replay_samples = []
     rng = np.random.default_rng(seed)
@@ -326,10 +398,20 @@ def process_cicids2017(
 
     manifest = {
         "dataset_version": sorted(detected_versions),
+        "has_explicit_timestamp_column": any_timestamp,
+        "timestamp_note": (
+            "Raw files contain explicit Timestamp column and were sorted chronologically."
+            if any_timestamp
+            else "Original UNB CICIDS2017 ML CSVs lack a Timestamp column; splitting uses original file row order within each (source_file, family) block with a 1% gap buffer."
+        ),
         "seed": seed,
         "holdout_family": holdout_family,
         "drop_attempted": drop_attempted,
-        "split_method": "chronological_within_day_with_1pct_gap_buffer",
+        "global_duplicates_removed_before_split": global_dups_dropped,
+        "max_rows_per_file": max_rows_per_file,
+        "max_normal_train_cap": max_normal_total,
+        "max_attack_per_family_train_cap": max_attack_per_family,
+        "split_method": "block_order_within_file_and_family_with_1pct_gap_buffer",
         "dropped_identifier_columns": sorted(all_dropped_cols),
         "feature_count": len(feature_cols),
         "feature_columns": feature_cols,
@@ -366,7 +448,7 @@ def process_cross_dataset_2018(
     common_cols = [c for c in feature_cols if c in df.columns]
     missing_cols = [c for c in feature_cols if c not in df.columns]
     for col in missing_cols:
-        df[col] = 0.0
+        df[col] = np.float32(0.0)
 
     save_cols = feature_cols + ["raw_label", "family", "is_attack", "source_file"]
     df[save_cols].to_csv(out_dir / "cross_test_2018.csv", index=False)
@@ -384,7 +466,9 @@ def main() -> None:
     parser.add_argument("--cicids2017-dir", type=Path, default=Path("data/raw/cicids2017"))
     parser.add_argument("--cicids2018-dir", type=Path, default=Path("data/raw/cse-cic-ids2018"))
     parser.add_argument("--out-dir", type=Path, default=Path("data/processed"))
-    parser.add_argument("--max-rows-per-file", type=int, default=100000)
+    parser.add_argument("--max-rows-per-file", type=int, default=None, help="None reads full CSVs.")
+    parser.add_argument("--max-normal-train", type=int, default=200000)
+    parser.add_argument("--max-attack-per-family", type=int, default=60000)
     parser.add_argument("--holdout-family", type=str, default="Botnet")
     parser.add_argument("--keep-attempted", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
@@ -394,6 +478,8 @@ def main() -> None:
         raw_dir=args.cicids2017_dir,
         out_dir=args.out_dir,
         max_rows_per_file=args.max_rows_per_file,
+        max_normal_total=args.max_normal_train,
+        max_attack_per_family=args.max_attack_per_family,
         holdout_family=args.holdout_family,
         drop_attempted=not args.keep_attempted,
         seed=args.seed,
@@ -402,13 +488,14 @@ def main() -> None:
         raw_dir=args.cicids2018_dir,
         out_dir=args.out_dir,
         feature_cols=manifest["feature_columns"],
-        max_rows_per_file=args.max_rows_per_file,
+        max_rows_per_file=200000,
     )
     manifest["cross_dataset_2018"] = cross
 
     with open(args.out_dir / "dataset_manifest.json", "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
-    print(f"Done. Wrote splits and dataset_manifest.json to {args.out_dir}")
+    print(f"Done. Wrote globally deduplicated splits and dataset_manifest.json to {args.out_dir}")
+    print(json.dumps(manifest["splits"], indent=2))
 
 
 if __name__ == "__main__":

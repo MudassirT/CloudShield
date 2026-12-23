@@ -118,9 +118,9 @@ def test_upload_valid_csv_honest_when_untrained(tmp_path):
 
 def test_websocket_replay_honest_when_no_pool(tmp_path):
     _setup_temp_db(tmp_path)
-    client = TestClient(app)
-    with client.websocket_connect("/ws/replay") as ws:
-        msg = ws.receive_json()
-        assert msg["type"] in {"status", "flow"}
-        if msg["type"] == "status":
-            assert msg["status"] == "awaiting_dataset"
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/replay") as ws:
+            msg = ws.receive_json()
+            assert msg["type"] in {"status", "flow"}
+            if msg["type"] == "status":
+                assert msg["status"] == "awaiting_dataset"
