@@ -1,0 +1,66 @@
+{
+  "Normal": {
+    "technique_id": null,
+    "technique_name": "Benign traffic",
+    "tactic": "None",
+    "url": null,
+    "verified_on": "2026-12-23"
+  },
+  "DDoS": {
+    "technique_id": "T1498",
+    "technique_name": "Network Denial of Service",
+    "tactic": "Impact",
+    "url": "https://attack.mitre.org/techniques/T1498/",
+    "verified_on": "2026-12-23"
+  },
+  "DoS": {
+    "technique_id": "T1499",
+    "technique_name": "Endpoint Denial of Service",
+    "tactic": "Impact",
+    "url": "https://attack.mitre.org/techniques/T1499/",
+    "verified_on": "2026-12-23"
+  },
+  "PortScan": {
+    "technique_id": "T1046",
+    "technique_name": "Network Service Discovery",
+    "tactic": "Discovery",
+    "url": "https://attack.mitre.org/techniques/T1046/",
+    "verified_on": "2026-12-23"
+  },
+  "BruteForce": {
+    "technique_id": "T1110",
+    "technique_name": "Brute Force",
+    "tactic": "Credential Access",
+    "url": "https://attack.mitre.org/techniques/T1110/",
+    "verified_on": "2026-12-23"
+  },
+  "WebAttack": {
+    "technique_id": "T1190",
+    "technique_name": "Exploit Public-Facing Application",
+    "tactic": "Initial Access",
+    "url": "https://attack.mitre.org/techniques/T1190/",
+    "verified_on": "2026-12-23"
+  },
+  "Botnet": {
+    "technique_id": "T1071",
+    "technique_name": "Application Layer Protocol",
+    "tactic": "Command and Control",
+    "url": "https://attack.mitre.org/techniques/T1071/",
+    "verified_on": "2026-12-23"
+  },
+  "Infiltration": {
+    "technique_id": "T1190",
+    "technique_name": "Exploit Public-Facing Application",
+    "tactic": "Initial Access",
+    "url": "https://attack.mitre.org/techniques/T1190/",
+    "verified_on": "2026-12-23",
+    "note": "Conservative mapping; initial CICIDS2017 infiltration begins via vulnerable application exploit."
+  },
+  "Heartbleed": {
+    "technique_id": "T1190",
+    "technique_name": "Exploit Public-Facing Application",
+    "tactic": "Initial Access",
+    "url": "https://attack.mitre.org/techniques/T1190/",
+    "verified_on": "2026-12-23"
+  }
+}
